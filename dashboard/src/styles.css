@@ -259,22 +259,9 @@ button, input, select { font: inherit; color: inherit; }
 .chip:disabled { opacity: 0.5; cursor: default; }
 .reply {
   margin-top: 10px; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; white-space: pre-wrap;
-  overflow-wrap: anywhere; line-height: 1.5; max-height: 24em; overflow-y: auto;
+  overflow-wrap: anywhere; line-height: 1.5;
 }
 .reply.waiting { color: var(--text-muted); }
-/* The model's Markdown (components/Markdown.tsx) */
-.reply p { margin: 0 0 0.6em; }
-.reply > :last-child { margin-bottom: 0; }
-.md-h { font-weight: 650; margin: 0.9em 0 0.3em; }
-.reply > .md-h:first-child { margin-top: 0; }
-.md-li { display: flex; gap: 0.45em; margin: 0.2em 0; }
-.md-marker { flex: none; min-width: 1.1em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.reply pre {
-  margin: 0.5em 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
-  overflow-x: auto; white-space: pre;
-}
-.reply code { font-family: var(--font-mono); font-size: 0.92em; }
-.reply hr { border: 0; border-top: 1px solid var(--border); margin: 0.8em 0; }
 .caret {
   display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--series-1);
   animation: blink 1s steps(2, start) infinite;

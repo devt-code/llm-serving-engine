@@ -42,6 +42,9 @@ export type LogEntry = { t: number; kind: LogKind; id?: string; text: string };
 const LOG_LIMIT = 200;
 const SUMMARY_EVERY_S = 5;
 const BURST = 10; // this many arrivals between two steps reads as "arrived at once"
+// Throughput is never divided by less time than this. Joining a busy engine, the first step is only
+// milliseconds old, and its tokens over that sliver would read as tens of thousands per second.
+const MIN_RATE_SPAN_S = 1;
 
 /** Short name for a request: "#12" for numbered ids, "chat ab12" for API requests. */
 export function shortId(id: string): string {
@@ -292,7 +295,7 @@ export class EngineModel {
     let tokens = 0;
     const from = this.now - window;
     for (let i = this.steps.length - 1; i >= 0 && this.steps[i].t >= from; i--) tokens += this.steps[i].tokens;
-    const span = Math.min(window, Math.max(this.now - (this.steps[0]?.t ?? this.now), 1e-6));
+    const span = Math.min(window, Math.max(this.now - (this.steps[0]?.t ?? this.now), MIN_RATE_SPAN_S));
     return tokens / span;
   }
 

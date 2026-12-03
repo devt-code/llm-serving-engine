@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EngineModel, parseJsonl, type EngineEvent } from "./model";
+import { captionAt, findMoments, type Moment } from "./story";
 
 // ------------------------------------------------------------------ live: WebSocket + load generator
 
@@ -33,7 +34,7 @@ export function useLive(baseUrl: string, enabled: boolean) {
         setDevice(e.device ?? "");
         const m = modelRef.current;
         // Joined mid-run: size the block map from the server's current stats.
-        if (!m.numBlocks && e.stats?.kv_total) m.apply({ t: 0, type: "engine_started", kv_total: e.stats.kv_total });
+        if (!m.numBlocks && e.stats?.kv_total) m.apply({ t: 0, type: "engine_started", kv_total: e.stats.kv_total, joined: true });
         return;
       }
       modelRef.current.apply(e);
@@ -117,6 +118,23 @@ export function useReplay() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timeRef = useRef(0);
+  // Key moments. By default each one shows as a caption while playback carries on. With "pause at
+  // key moments" on (`story`), playback stops at each one until the visitor continues.
+  const [moments, setMoments] = useState<Moment[]>([]);
+  const [story, setStoryState] = useState(false);
+  const [moment, setMoment] = useState<Moment | null>(null);
+  const momentsRef = useRef<Moment[]>([]);
+  const nextMoment = useRef(0);
+  const storyRef = useRef(false);
+  // The caption follows the replay clock, so it stays up while paused and a seek shows the one for that part of the run.
+  const caption = useMemo(() => (story ? null : captionAt(moments, time)), [moments, time, story]);
+
+  /** Point pause mode at the first moment after t (after a seek or a restart), and close the open one. */
+  const aimStory = (t: number) => {
+    const i = momentsRef.current.findIndex((m) => m.t > t);
+    nextMoment.current = i < 0 ? momentsRef.current.length : i;
+    setMoment(null);
+  };
 
   const rebuildTo = useCallback((t: number) => {
     const evs = events.current;
@@ -138,6 +156,9 @@ export function useReplay() {
     events.current = evs;
     modelRef.current = new EngineModel();
     cursor.current = 0;
+    momentsRef.current = findMoments(evs);
+    setMoments(momentsRef.current);
+    aimStory(-1);
     setDuration(evs[evs.length - 1].t);
     rebuildTo(0);
     setPlaying(true);
@@ -173,14 +194,24 @@ export function useReplay() {
     const tick = (now: number) => {
       const dt = ((now - last) / 1000) * speed;
       last = now;
-      const t = Math.min(duration, timeRef.current + dt);
+      let t = Math.min(duration, timeRef.current + dt);
+      // Story mode: stop exactly at the next key moment and show it.
+      const next = momentsRef.current[nextMoment.current];
+      const stopHere = storyRef.current && next !== undefined && next.t <= t;
+      if (stopHere) t = next.t;
       // Apply every frame, re-render every 3rd (~20 fps) to keep React work small.
-      if (++frame % 3 === 0 || t >= duration) rebuildTo(t);
+      if (++frame % 3 === 0 || t >= duration || stopHere) rebuildTo(t);
       else {
         const evs = events.current, m = modelRef.current;
         while (cursor.current < evs.length && evs[cursor.current].t <= t) m.apply(evs[cursor.current++]);
         m.now = t;
         timeRef.current = t;
+      }
+      if (stopHere) {
+        nextMoment.current++;
+        setMoment(next);
+        setPlaying(false);
+        return;
       }
       if (t >= duration) setPlaying(false);
       else raf = requestAnimationFrame(tick);
@@ -189,9 +220,26 @@ export function useReplay() {
     return () => cancelAnimationFrame(raf);
   }, [playing, speed, duration, rebuildTo]);
 
+  const seek = useCallback((t: number) => {
+    rebuildTo(t);
+    aimStory(t);
+  }, [rebuildTo]);
+
+  const setStory = useCallback((on: boolean) => {
+    storyRef.current = on;
+    setStoryState(on);
+    aimStory(timeRef.current);
+  }, []);
+
   return {
     model: modelRef.current, version, time, duration, playing, speed, loading, error,
-    setPlaying, setSpeed, seek: rebuildTo, loadUrl, loadFile,
-    restart: () => { rebuildTo(0); setPlaying(true); },
+    setPlaying, setSpeed, seek, loadUrl, loadFile,
+    restart: () => { rebuildTo(0); aimStory(-1); setPlaying(true); },
+    // Key moments
+    moments, moment, caption, story, setStory,
+    /** Close the current moment (pause mode) and keep playing. */
+    proceed: () => { setMoment(null); setPlaying(true); },
+    /** Jump to just before a moment and play into it: its caption shows (or, in pause mode, playback stops there). */
+    jumpTo: (m: Moment) => { rebuildTo(Math.max(0, m.t - 0.001)); aimStory(m.t - 0.002); setPlaying(true); },
   };
 }

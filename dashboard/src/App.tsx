@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import { AskBox } from "./components/AskBox";
 import { BlockMap } from "./components/BlockMap";
 import { KvChart, QueueChart, ThroughputChart } from "./components/Charts";
-import { RequestLanes } from "./components/RequestLanes";
+import { EngineLog } from "./components/EngineLog";
+import { Help } from "./components/Help";
+import { RequestLanes, type Focus } from "./components/RequestLanes";
 import { StatTiles } from "./components/StatTiles";
+import { YourRequest } from "./components/YourRequest";
 import type { EngineModel } from "./model";
 import { useLive, useLoadGenerator, useReplay, type TraceInfo } from "./sources";
 import { useTheme } from "./theme";
@@ -46,28 +49,53 @@ export default function App() {
   if (import.meta.env.DEV) (window as unknown as { __model: EngineModel }).__model = model; // for debugging in devtools
   const info = traces.find((t) => t.file === trace);
 
+  // "Watch it run": the first recording from the start, with captions at its key moments.
+  const watch = () => {
+    const first = traces[0]?.file;
+    if (mode !== "replay") setMode("replay");
+    else if (first && trace !== first) setTrace(first);
+    else replay.restart();
+    document.getElementById("engine")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
   return (
     <div className="app">
-      <header className="header">
-        <div>
+      <header className="hero">
+        <div className="hero-text">
           <h1>LLM Serving Engine</h1>
-          <div className="sub">
-            Continuous batching, a paged KV cache and prefix caching, running Qwen3-0.6B. Built from scratch in PyTorch.
+          <p className="lede">
+            An inference engine for Qwen3-0.6B, built from scratch in PyTorch: continuous batching, a paged KV cache and
+            prefix caching. Every scheduling decision is streamed to this page as it happens.
+          </p>
+          <div className="hero-actions">
+            <button className="btn primary" onClick={watch}>Watch it run</button>
+            <button className="btn" onClick={() => setMode("live")}>Try the live engine</button>
+            <a href={REPO}>Code and write-ups</a>
           </div>
         </div>
-        <div className="spacer" />
+        <ul className="results" aria-label="Headline results">
+          <li><b>7.2 s → 29 ms</b><span>time to first token with prefix caching, when requests share a system prompt</span></li>
+          <li><b>3.2×</b><span>the throughput of Hugging Face's generate() on a laptop GPU</span></li>
+          <li><b>23%</b><span>of vLLM's throughput on an NVIDIA L4 with the same KV memory</span></li>
+        </ul>
+      </header>
+
+      <div className="toolbar" id="engine">
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={mode === "replay"} onClick={() => setMode("replay")}>Replay a recorded run</button>
           <button role="tab" aria-selected={mode === "live"} onClick={() => setMode("live")}>Live engine</button>
         </div>
-      </header>
+      </div>
 
       {mode === "replay" ? <ReplayControls replay={replay} traces={traces} trace={trace} setTrace={setTrace} />
                          : <LiveControls server={server} setServer={setServer} live={live} onRequest={setMine} />}
       {mode === "replay" && info && <p className="hint" style={{ marginTop: -6, marginBottom: 12, color: "var(--text-secondary)" }}>{info.description}</p>}
       {mode === "replay" && replay.error && <p className="hint" style={{ color: "var(--critical)" }}>{replay.error}</p>}
+      {mode === "replay" && (replay.moment ? <StoryCallout replay={replay} /> : <Caption replay={replay} />)}
+      {mode === "live" && <YourRequest model={live.model} id={mine} version={live.version} />}
 
-      <Panels model={model} version={version} theme={theme} highlight={mode === "live" ? mine : ""} />
+      <Panels model={model} version={version} theme={theme} highlight={mode === "live" ? mine : ""}
+              storyFocus={mode === "replay" ? (replay.moment ?? replay.caption)?.id : undefined} />
 
       <div className="footer">
         Every panel is rebuilt from the engine's event stream: request arrivals, scheduler steps, KV block
@@ -77,24 +105,69 @@ export default function App() {
   );
 }
 
-function Panels({ model, version, theme, highlight }: {
-  model: EngineModel; version: number; theme: ReturnType<typeof useTheme>; highlight: string;
+/** A one-line explanation of the key moment the replay just passed. Playback never stops for it.
+ *  The slot keeps its height when empty, so the panels below don't jump as captions come and go. */
+function Caption({ replay }: { replay: ReturnType<typeof useReplay> }) {
+  const c = replay.caption;
+  return (
+    <div className={`caption${c ? " on" : ""}`} role="status" aria-live="polite">
+      {c ? (
+        <span key={`${c.t}-${c.title}`} className="caption-body"><b>{c.title}.</b> {c.text}</span>
+      ) : (
+        <span className="caption-idle">
+          {replay.moments.length > 0 ? "Key moments are explained here as the replay plays. The green dots under the timeline jump to them." : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Pause mode: the key moment playback stopped at, with a button to keep going. */
+function StoryCallout({ replay }: { replay: ReturnType<typeof useReplay> }) {
+  const m = replay.moment!;
+  const i = replay.moments.indexOf(m);
+  return (
+    <div className="story" role="status">
+      <div className="story-step">Key moment {i + 1} of {replay.moments.length}</div>
+      <h2>{m.title}</h2>
+      <p>{m.text}</p>
+      <div className="story-actions">
+        <button className="btn primary" onClick={replay.proceed}>Continue</button>
+        <button className="btn" onClick={() => { replay.setStory(false); replay.proceed(); }}>Play without stopping</button>
+      </div>
+    </div>
+  );
+}
+
+function Panels({ model, version, theme, highlight, storyFocus }: {
+  model: EngineModel; version: number; theme: ReturnType<typeof useTheme>; highlight: string; storyFocus?: string;
 }) {
   const data = model.series(0.5, 60);
+  // Hovering a request or a block links the two panels; a story moment points at its request.
+  const [hover, setHover] = useState<Focus>(null);
+  const focus: Focus = hover ?? (storyFocus ? { kind: "request", id: storyFocus } : null);
   return (
     <>
       <StatTiles model={model} />
       <div className="grid-2">
         <section className="card">
           <h2>Requests in the batch</h2>
-          <p className="hint">Each row is a request. With continuous batching, requests join and leave at every step.</p>
-          <RequestLanes model={model} theme={theme} version={version} highlight={highlight} />
+          <p className="hint">Each row is a request. With continuous batching, requests join and leave at every step. Hover a row to see its memory blocks.</p>
+          <RequestLanes model={model} theme={theme} version={version} highlight={highlight} focus={focus} onFocus={setHover} />
         </section>
-        <section className="card">
-          <h2>KV cache blocks</h2>
-          <p className="hint">Each square is a {model.blockSize}-token block of KV cache memory, handed out as requests grow.</p>
-          <BlockMap model={model} theme={theme} version={version} />
-        </section>
+        <div className="stack">
+          <section className="card">
+            <h2>KV cache blocks
+              <Help text="KV cache: the model's memory of every token it has seen. Paging hands it out in blocks as each request grows, instead of reserving the maximum length up front." /></h2>
+            <p className="hint">Each square is a {model.blockSize}-token block of memory. Hover one to see which requests share it.</p>
+            <BlockMap model={model} theme={theme} version={version} focus={focus} onFocus={setHover} />
+          </section>
+          <section className="card">
+            <h2>Engine log</h2>
+            <p className="hint">What the scheduler just did, in plain English. Newest first.</p>
+            <EngineLog model={model} version={version} mine={highlight} />
+          </section>
+        </div>
       </div>
       <div className="grid-3">
         <section className="card">
@@ -129,7 +202,9 @@ function ReplayControls({ replay, traces, trace, setTrace }: {
           </select>
         </label>
       )}
-      <button className="btn primary" onClick={() => (replay.time >= replay.duration ? replay.restart() : replay.setPlaying(!replay.playing))}
+      <button className="btn primary"
+              onClick={() => (replay.moment ? replay.proceed()
+                : replay.time >= replay.duration ? replay.restart() : replay.setPlaying(!replay.playing))}
               disabled={!replay.duration}>
         {replay.playing ? "Pause" : replay.time >= replay.duration && replay.duration ? "Replay" : "Play"}
       </button>
@@ -138,10 +213,21 @@ function ReplayControls({ replay, traces, trace, setTrace }: {
           {[0.5, 1, 2, 4, 8].map((s) => <option key={s} value={s}>{s}×</option>)}
         </select>
       </label>
+      <label><input type="checkbox" checked={replay.story} onChange={(e) => replay.setStory(e.target.checked)} /> Pause at key moments</label>
       <div className="scrub">
-        <input type="range" min={0} max={replay.duration || 1} step={0.01} value={replay.time}
-               aria-label="Playback position"
-               onChange={(e) => { replay.setPlaying(false); replay.seek(Number(e.target.value)); }} />
+        <div className="scrub-track">
+          <input type="range" min={0} max={replay.duration || 1} step={0.01} value={replay.time}
+                 aria-label="Playback position"
+                 onChange={(e) => { replay.setPlaying(false); replay.seek(Number(e.target.value)); }} />
+          {replay.duration > 0 && (
+            <div className="marks">
+              {replay.moments.map((m) => (
+                <button key={`${m.t}-${m.title}`} type="button" className="mark" title={m.title} aria-label={`Jump to: ${m.title}`}
+                        style={{ left: `${(100 * m.t) / replay.duration}%` }} onClick={() => replay.jumpTo(m)} />
+              ))}
+            </div>
+          )}
+        </div>
         <span className="mono" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
           {replay.time.toFixed(1)} / {replay.duration.toFixed(1)} s
         </span>

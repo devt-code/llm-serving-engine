@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { BlockState, EngineModel } from "../model";
+import { shortId, type BlockState, type EngineModel } from "../model";
 import type { Theme } from "../theme";
+import type { Focus } from "./RequestLanes";
 
-/** Every KV cache block as a square: free, in use, shared by several requests, or cached. */
-export function BlockMap({ model, theme, version }: { model: EngineModel; theme: Theme; version: number }) {
+/** Every KV cache block as a square: free, in use, shared by several requests, or cached.
+ *  A focused request lights up the blocks in its block table and dims the rest; hovering a block
+ *  focuses it, so the request timeline dims every request that doesn't hold it. */
+export function BlockMap({ model, theme, version, focus = null, onFocus }: {
+  model: EngineModel; theme: Theme; version: number; focus?: Focus; onFocus?: (f: Focus) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ b: number; x: number; y: number } | null>(null);
@@ -24,6 +29,7 @@ export function BlockMap({ model, theme, version }: { model: EngineModel; theme:
     return () => ro.disconnect();
   }, [hasBlocks]);
 
+  const focusKey = focus === null ? "" : focus.kind === "request" ? `r:${focus.id}` : `b:${focus.b}`;
   useEffect(() => {
     const c = canvasRef.current;
     if (!c || !n) return;
@@ -39,20 +45,37 @@ export function BlockMap({ model, theme, version }: { model: EngineModel; theme:
       free: theme.free, used: theme["series-1"], shared: theme["series-3"], cached: theme["seq-cached"],
     };
     const gap = cell >= 7 ? 1.5 : 1;
+    // A request that holds no blocks (waiting, or finished) dims nothing, so the map never goes all gray.
+    const held = focus?.kind === "request" ? model.blocksOf(focus.id) : null;
+    const lit = held && held.size > 0 ? held : null;
     for (let b = 0; b < n; b++) {
+      ctx.globalAlpha = lit && !lit.has(b) ? 0.18 : 1;
       ctx.fillStyle = fill[model.blockState(b)];
       const x = (b % cols) * cell, y = Math.floor(b / cols) * cell;
       ctx.fillRect(x, y, cell - gap, cell - gap);
     }
-  }, [version, n, cols, cell, rows, theme, model]);
+    ctx.globalAlpha = 1;
+    // Outline the focused request's blocks, or the hovered block.
+    const outline = lit ?? (focus?.kind === "block" ? new Set([focus.b]) : null);
+    if (outline && cell >= 6) {
+      ctx.strokeStyle = theme["text-primary"];
+      ctx.lineWidth = 1;
+      for (const b of outline) {
+        const x = (b % cols) * cell, y = Math.floor(b / cols) * cell;
+        ctx.strokeRect(x + 0.5, y + 0.5, cell - gap - 1, cell - gap - 1);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, n, cols, cell, rows, theme, model, focusKey]);
 
   if (!n) return <div className="empty">Waiting for the engine to report its KV cache…</div>;
 
   const counts = model.blockCounts();
   const pct = (k: number) => `${((100 * k) / n).toFixed(0)}%`;
+  const owners = hover ? model.owners.get(hover.b) : undefined;
 
   return (
-    <div className="blockmap" ref={wrapRef} onMouseLeave={() => setHover(null)}>
+    <div className="blockmap" ref={wrapRef} onMouseLeave={() => { setHover(null); onFocus?.(null); }}>
       <canvas
         ref={canvasRef}
         role="img"
@@ -61,7 +84,10 @@ export function BlockMap({ model, theme, version }: { model: EngineModel; theme:
           const box = canvasRef.current!.getBoundingClientRect();
           const cx = ev.clientX - box.left, cy = ev.clientY - box.top;
           const b = Math.floor(cy / cell) * cols + Math.floor(cx / cell);
-          setHover(b >= 0 && b < n ? { b, x: cx, y: cy } : null);
+          const inside = b >= 0 && b < n && cx < cols * cell;
+          setHover(inside ? { b, x: cx, y: cy } : null);
+          if (inside && (focus?.kind !== "block" || focus.b !== b)) onFocus?.({ kind: "block", b });
+          if (!inside && focus?.kind === "block") onFocus?.(null);
         }}
       />
       <div className="legend">
@@ -74,9 +100,9 @@ export function BlockMap({ model, theme, version }: { model: EngineModel; theme:
         <div className="tooltip" style={{ left: Math.min(hover.x + 14, Math.max(0, width - 220)), top: hover.y + 12 }}>
           <div><b>Block {hover.b}</b> · {label(model.blockState(hover.b))}</div>
           <div><span className="k">Holds</span> {model.blockSize} tokens of K and V for all layers</div>
-          {(model.owners.get(hover.b)?.size ?? 0) > 0 && (
-            <div><span className="k">Used by</span> {[...model.owners.get(hover.b)!].slice(0, 6).join(", ")}
-              {model.owners.get(hover.b)!.size > 6 ? ` +${model.owners.get(hover.b)!.size - 6}` : ""}</div>
+          {(owners?.size ?? 0) > 0 && (
+            <div><span className="k">Used by</span> {[...owners!].slice(0, 6).map(shortId).join(", ")}
+              {owners!.size > 6 ? ` +${owners!.size - 6} more` : ""}</div>
           )}
         </div>
       )}

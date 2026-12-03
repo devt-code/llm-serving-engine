@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { Markdown } from "./Markdown";
 
-const MAX_TOKENS = 160;
-// Short plain-text answers: on a CPU every token takes a while, and the reply is shown as plain text.
-const SYSTEM = "You are a helpful assistant. Answer in two or three plain sentences, without Markdown.";
+// The most the public CPU demo allows (its --max-tokens-cap). The reply streams in, and Stop ends it sooner.
+// There's no system prompt: the model answers at its own length, and its Markdown is rendered.
+const MAX_TOKENS = 512;
 // Questions a 0.6B model answers well (checked by hand); deeper technical ones get vague answers.
 const EXAMPLES = [
   "Why is batching requests faster for a language model server?",
@@ -27,6 +28,14 @@ export function AskBox({ server, model, connected, onRequest }: {
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
   const busy = state === "waiting" || state === "streaming";
+  // A long reply scrolls inside its box, so the request timeline below stays in view. The box follows
+  // the newest text unless the visitor has scrolled up to read.
+  const replyBox = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    const el = replyBox.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [reply]);
 
   async function ask(question: string) {
     question = question.trim();
@@ -36,6 +45,7 @@ export function AskBox({ server, model, connected, onRequest }: {
     setReply("");
     setStats("");
     setState("waiting");
+    follow.current = true;
     const start = performance.now();
     let first = 0, tokens = 0, finish = "", text = "", named = false;
     const summary = () => {
@@ -51,7 +61,7 @@ export function AskBox({ server, model, connected, onRequest }: {
         body: JSON.stringify({
           model, stream: true, max_tokens: MAX_TOKENS, stream_options: { include_usage: true },
           temperature: 0.7, top_p: 0.8, // Qwen3's recommended settings without thinking
-          messages: [{ role: "system", content: SYSTEM }, { role: "user", content: question }],
+          messages: [{ role: "user", content: question }],
         }),
       });
       if (!res.ok || !res.body) {
@@ -126,9 +136,12 @@ export function AskBox({ server, model, connected, onRequest }: {
         </div>
       )}
       {(reply || state === "waiting") && (
-        <div className={`reply${reply ? "" : " waiting"}`} aria-live="polite">
-          {reply || "Waiting for the first token…"}
-          {state === "streaming" && <span className="caret" />}
+        <div ref={replyBox} className={`reply${reply ? "" : " waiting"}`} aria-live="polite" aria-busy={state === "streaming"}
+             onScroll={(e) => {
+               const el = e.currentTarget;
+               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+             }}>
+          {reply ? <Markdown text={reply} caret={state === "streaming"} /> : "Waiting for the first token…"}
         </div>
       )}
       {stats && <div className={`ask-stats${state === "error" ? " error" : ""}`}>{stats}</div>}

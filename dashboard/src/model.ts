@@ -35,6 +35,23 @@ export type StepPoint = {
   durationMs: number;
 };
 
+/** One line of the engine log: a notable event, described in plain English. */
+export type LogKind = "engine" | "join" | "hit" | "preempt" | "resume" | "evict" | "summary" | "milestone" | "cancel";
+export type LogEntry = { t: number; kind: LogKind; id?: string; text: string };
+
+const LOG_LIMIT = 200;
+const SUMMARY_EVERY_S = 5;
+const BURST = 10; // this many arrivals between two steps reads as "arrived at once"
+
+/** Short name for a request: "#12" for numbered ids, "chat ab12" for API requests. */
+export function shortId(id: string): string {
+  const n = /^(?:req|api|demo)-(\d+)$/.exec(id);
+  if (n) return `#${n[1]}`;
+  if (id.startsWith("chatcmpl-")) return `chat ${id.slice(-4)}`;
+  if (id.startsWith("cmpl-")) return `api ${id.slice(-4)}`;
+  return id;
+}
+
 export class EngineModel {
   numBlocks = 0;
   blockSize = 16;
@@ -42,6 +59,7 @@ export class EngineModel {
   policy = "";
   device = "";
   kvBytes = 0;
+  maxSeqs = 0;
   now = 0;
   requests = new Map<string, ReqState>();
   order: string[] = []; // request ids by arrival
@@ -53,6 +71,15 @@ export class EngineModel {
   promptTokens = 0;
   cachedPromptTokens = 0;
   events = 0;
+  log: LogEntry[] = [];
+  // Counters behind the log's aggregated lines.
+  private sawStart = false;
+  private sawHit = false;
+  private arrivedSinceStep = 0;
+  private arrivedInWindow = 0;
+  private finishedInWindow = 0;
+  private evictedSinceStep = 0;
+  private windowStart: number | null = null;
 
   apply(e: EngineEvent): void {
     this.events++;
@@ -65,7 +92,15 @@ export class EngineModel {
         this.kvBytes = e.kv_cache_bytes ?? 0;
         this.kvUnit = e.kv_unit ?? "block";
         this.blockSize = e.block_size ?? 16;
+        this.maxSeqs = e.max_num_seqs ?? 0;
         this.resizeBlocks(e.kv_total ?? 0);
+        if (e.kv_total) {
+          const mb = this.kvBytes ? ` (${Math.round(this.kvBytes / 1e6).toLocaleString()} MB)` : "";
+          const unit = this.kvUnit === "block" ? `blocks of ${this.blockSize} tokens` : "slots";
+          // `joined`: the page connected to an engine that was already running (live mode).
+          const what = e.joined ? "Connected to the running engine" : `Engine started${this.device ? ` on ${this.device}` : ""}`;
+          this.note(e.t, "engine", `${what}: ${e.kv_total} KV cache ${unit}${mb}`);
+        }
         break;
       }
       case "request_arrived": {
@@ -77,6 +112,9 @@ export class EngineModel {
         this.requests.set(e.id, req);
         this.order.push(e.id);
         this.promptTokens += req.promptLen;
+        this.arrivedSinceStep++;
+        this.arrivedInWindow++;
+        this.windowStart ??= e.t;
         break;
       }
       case "request_started":
@@ -84,9 +122,21 @@ export class EngineModel {
         if (!r) break;
         this.close(r, e.t);
         r.segments.push({ kind: "running", start: e.t, end: null });
+        const cached = e.cached_tokens ?? 0;
         if (e.type === "request_started") {
-          r.cachedTokens = e.cached_tokens ?? 0;
+          r.cachedTokens = cached;
           this.cachedPromptTokens += Math.min(r.cachedTokens, r.promptLen);
+          if (cached > 0) {
+            const blocks = Math.round(cached / this.blockSize);
+            this.note(e.t, "hit", `joined the batch and reused ${blocks} cached block${blocks === 1 ? "" : "s"}, skipping ${cached} prompt tokens`, e.id);
+          } else if (!this.sawStart) {
+            this.note(e.t, "join", `joined the batch: it computes its whole ${r.promptLen}-token prompt first (prefill), then one token per step`, e.id);
+          }
+          this.sawStart = true;
+        } else {
+          this.note(e.t, "resume", cached > 0
+            ? `was re-admitted; ${cached} of its tokens were still cached, the rest is recomputed`
+            : "was re-admitted and recomputes its tokens", e.id);
         }
         break;
       }
@@ -96,6 +146,10 @@ export class EngineModel {
         r.segments.push({ kind: "preempted", start: e.t, end: null });
         r.preemptions++;
         this.preemptions++;
+        const lost = e.num_computed_lost ?? 0;
+        this.note(e.t, "preempt", r.preemptions === 1
+          ? `was preempted: the KV cache is full, so the newest request gives back its blocks and will recompute ${lost} tokens later`
+          : `was preempted again (${r.preemptions} times now): it keeps being re-admitted and pushed out`, e.id);
         break;
       }
       case "first_token": {
@@ -108,11 +162,18 @@ export class EngineModel {
         r.finished = e.t;
         r.outputLen = e.output_len ?? 0;
         r.reason = e.reason ?? null;
+        this.finishedInWindow++;
+        this.windowStart ??= e.t;
+        if (r.reason === "abort") this.note(e.t, "cancel", "was cancelled by its client", e.id);
         break;
       }
       case "blocks_allocated":
       case "prefix_cache_hit": {
         for (const b of e.blocks as number[]) this.take(b, e.id);
+        if (e.type === "prefix_cache_hit" && !this.sawHit) {
+          this.sawHit = true;
+          this.note(e.t, "milestone", "First prefix-cache hit: requests that start with the same prompt now reuse its blocks instead of recomputing them");
+        }
         break;
       }
       case "blocks_freed": {
@@ -127,18 +188,50 @@ export class EngineModel {
       }
       case "block_evicted": {
         if (e.block < this.cached.length) this.cached[e.block] = 0;
+        this.evictedSinceStep++;
         break;
       }
       case "step": {
         if (this.numBlocks === 0 && e.kv_total) this.resizeBlocks(e.kv_total);
+        const running = (e.running as string[] | undefined)?.length ?? 0;
+        const waiting = e.waiting ?? 0;
         this.steps.push({
           t: e.t, kind: e.kind, numSeqs: e.num_seqs, tokens: e.num_seqs,
-          running: (e.running as string[] | undefined)?.length ?? 0, waiting: e.waiting ?? 0,
+          running, waiting,
           kvUsed: e.kv_used ?? 0, kvCached: e.kv_cached ?? 0, durationMs: e.duration_ms ?? 0,
         });
+        this.summarize(e.t, running, waiting);
         break;
       }
     }
+  }
+
+  /** Lines that stand for many events: bursts, evictions and a periodic traffic summary. */
+  private summarize(t: number, running: number, waiting: number) {
+    if (this.arrivedSinceStep >= BURST) {
+      this.note(t, "summary", `${this.arrivedSinceStep} requests arrived at once. The batch takes what fits in the KV cache; the rest wait`);
+      this.arrivedInWindow -= this.arrivedSinceStep;
+    }
+    this.arrivedSinceStep = 0;
+    if (this.evictedSinceStep > 0) {
+      const n = this.evictedSinceStep;
+      this.note(t, "evict", `Evicted ${n} idle cached block${n === 1 ? "" : "s"} to make room, least recently used first`);
+      this.evictedSinceStep = 0;
+    }
+    if (this.windowStart !== null && t - this.windowStart >= SUMMARY_EVERY_S) {
+      const secs = Math.round(t - this.windowStart);
+      if (this.arrivedInWindow > 0 || this.finishedInWindow > 0) {
+        this.note(t, "summary", `Last ${secs} s: ${this.arrivedInWindow} arrived, ${this.finishedInWindow} finished. Now ${running} running, ${waiting} waiting`);
+      }
+      this.arrivedInWindow = 0;
+      this.finishedInWindow = 0;
+      this.windowStart = null;
+    }
+  }
+
+  private note(t: number, kind: LogKind, text: string, id?: string) {
+    this.log.push({ t, kind, id, text });
+    if (this.log.length > LOG_LIMIT) this.log.splice(0, this.log.length - LOG_LIMIT);
   }
 
   private resizeBlocks(n: number) {
@@ -174,6 +267,24 @@ export class EngineModel {
     const c = { free: 0, used: 0, shared: 0, cached: 0 };
     for (let b = 0; b < this.numBlocks; b++) c[this.blockState(b)]++;
     return c;
+  }
+
+  /** The blocks a request holds right now (its block table, as a set). */
+  blocksOf(id: string): Set<number> {
+    const out = new Set<number>();
+    for (const [b, ids] of this.owners) if (ids.has(id)) out.add(b);
+    return out;
+  }
+
+  /** The most requests that ran in one step between t0 and t1 (the batch a request was part of). */
+  peakBatch(t0: number, t1: number): number {
+    let peak = 0;
+    for (const s of this.steps) {
+      if (s.t < t0) continue;
+      if (s.t > t1) break;
+      peak = Math.max(peak, s.running);
+    }
+    return peak;
   }
 
   /** Output tokens per second over the last `window` seconds. */

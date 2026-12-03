@@ -198,7 +198,18 @@ cd dashboard && npm install && npx vite      # http://localhost:5173
 Click **Send 50 requests** or drag the arrival-rate slider, and watch requests join the batch,
 blocks fill up, prefix blocks get shared, and requests get preempted when memory runs out. Or
 type a prompt under **Ask the model**: the reply streams in while your request runs in the same
-batch, marked *you* in the request timeline.
+batch, marked *you* in the request timeline, with a summary of what the engine did with it.
+
+Everything on the page is rebuilt from the engine's event stream:
+
+- **Engine log:** notable events in plain English, such as prefix-cache hits, preemptions,
+  evictions and bursts.
+- **Key moments:** recorded runs play straight away. A caption explains each key moment as it
+  goes by, such as a prefix-cache hit, a preemption or thrashing, spaced out so each one has time
+  to be read. Dots under the timeline jump to them. **Pause at key moments** stops playback at
+  each one instead.
+- **Linked panels:** hovering a request lights up its blocks in the KV cache map, and hovering a
+  block shows which requests share it.
 
 **Use it as a library:**
 

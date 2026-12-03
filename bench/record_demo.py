@@ -30,7 +30,7 @@ DEMOS = {
     "mixed": {
         "title": "Steady traffic with a shared system prompt",
         "description": "About 4 requests per second for 40 seconds. Half share a long system prompt, so its blocks "
-                       "are computed once and reused by every request that starts with it (aqua squares). Watch "
+                       "are computed once and reused by every request that starts with it (green squares). Watch "
                        "requests join and leave the batch at every step, and cached blocks stay after their "
                        "requests finish.",
         "kv_cache_gb": 1.0, "rate": 4.0, "duration": 40.0, "shared": 0.5, "max_new": (32, 160),

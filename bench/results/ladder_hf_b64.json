@@ -1,0 +1,25 @@
+{
+  "timestamp": "2026-12-03T18:02:25",
+  "device": "mps",
+  "gpu": "arm",
+  "dtype": "bfloat16",
+  "machine": "macOS-26.6.2-arm64-arm-64bit",
+  "torch": "2.15.0",
+  "workload": {
+    "num_requests": 256,
+    "output_tokens": 36044,
+    "kv_budget_gb": 2.41
+  },
+  "results": [
+    {
+      "config": "hf",
+      "label": "HF transformers (static batches)",
+      "total_s": 178.3,
+      "output_tokens": 36044,
+      "output_tok_per_s": 202.1,
+      "note": "TTFT not observable inside generate()",
+      "e2e_p50_s": 134.24,
+      "e2e_p99_s": 178.3
+    }
+  ]
+}

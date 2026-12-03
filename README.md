@@ -14,7 +14,8 @@ engine sleeps while nobody is using it, so its first load can take up to a minut
   load compared with static batching.
 - **On an NVIDIA L4: 1,357 tok/s, 5.4× Hugging Face and 23% of vLLM's throughput** with the
   same KV memory (19% of vLLM at its default memory settings). [Details](#against-vllm-on-an-nvidia-gpu).
-- **2.6× more requests running at once in the same GPU memory**, thanks to the paged KV cache.
+- **2.6× more requests running at once in the same GPU memory** (2.2× with twice as much memory),
+  thanks to the paged KV cache.
 - **Median time to first token drops from 7.2 s to 29 ms** at 6 requests per second when requests share a
   system prompt, thanks to prefix caching (96% of prompt tokens reused).
 - **Outputs identical to Hugging Face** token for token (fp32 greedy, 20 prompts), and identical
@@ -32,7 +33,9 @@ NVIDIA GPU: see [Against vLLM on an NVIDIA GPU](#against-vllm-on-an-nvidia-gpu).
 
 256 requests arriving at once: half are chats with a ~400-token system prompt, half are short
 questions. Outputs are 16–256 tokens (36,044 in total, EOS ignored, so every configuration generates the
-same tokens). Our configurations all get the same 2.4 GB of KV memory.
+same tokens). Every row gets the same 2.4 GB of KV memory: our configurations are given 2.41 GB, and a
+Hugging Face static batch of 32 holds 2.41 GB of KV cache by the time it finishes. Hugging Face with
+bigger batches, and so more memory, is below the table.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ladder-throughput-dark.png">
@@ -46,6 +49,12 @@ same tokens). Our configurations all get the same 2.4 GB of KV memory.
 | Ours: continuous batching | 388 tok/s | 40.2 s | 50.2 s | 32 |
 | Ours: + paged KV cache | 350 tok/s | 43.0 s | 64.8 s | 94 |
 | Ours: + prefix caching | **558 tok/s** | **2.9 s** | **47.1 s** | 256 |
+
+Given twice the memory (batches of 64, 4.82 GB of KV cache), Hugging Face reaches 202 tok/s, 15% more
+than with 32, and its median latency gets slightly worse (134 s vs 130 s): each batch still waits for
+its longest request. This engine is still 2.8× faster with half the memory. Batches of 128 need 9.6 GB
+of KV cache and don't fit in this machine's 18 GB without swapping. Raw numbers:
+[`bench/results/ladder_hf_b64.json`](bench/results/ladder_hf_b64.json).
 
 Paged attention on its own is ~10% *slower* than continuous batching on this mixed-length workload.
 It runs ~3× more requests at once, but pays for it with 48 preemptions and with gathering every
@@ -83,6 +92,24 @@ measured.
 Paging behaves differently on CUDA. On the L4 it is a clear win on its own (762 → 941 tok/s):
 running 94 requests instead of 32 outweighs the cost of gathering blocks, which on Apple's GPU made
 paging 10% slower. Raw numbers: [`bench/results/ladder_gpu.json`](bench/results/ladder_gpu.json).
+
+### Continuous batching: no waiting for the slowest request
+
+128 short chat prompts arriving at once, outputs 16–256 tokens (EOS ignored), with KV memory for 32 or
+64 requests at a time.
+
+| KV memory | Batching | Throughput | Median TTFT |
+|---|---|---:|---:|
+| 1.17 GB (32 requests) | static | 435 tok/s | 22.2 s |
+| 1.17 GB (32 requests) | **continuous** | **583 tok/s** | **10.8 s** |
+| 2.35 GB (64 requests) | static | 620 tok/s | 15.6 s |
+| 2.35 GB (64 requests) | **continuous** | **745 tok/s** | **2.0 s** |
+
+A static batch runs until its longest request finishes, so its decode slots sit idle 42% of the time.
+Continuous batching hands a finished request's slot to the next one at the next step, so every slot
+stays busy: 1.34× the throughput with room for 32 requests (1.20× with 64), and the median wait for
+the first token halves (8× shorter with 64). Raw numbers:
+[`bench/results/batching.json`](bench/results/batching.json).
 
 ### Paged KV cache: more requests in the same memory
 

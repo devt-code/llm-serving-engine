@@ -74,8 +74,8 @@ export default function App() {
           </div>
         </div>
         <ul className="results" aria-label="Headline results">
-          <li><b>7.2 s → 29 ms</b><span>time to first token with prefix caching, when requests share a system prompt</span></li>
-          <li><b>3.2×</b><span>the throughput of Hugging Face's generate() on a laptop GPU</span></li>
+          <li><b>7.2 s → 29 ms</b><span>median time to first token at 6 requests/s with prefix caching, when requests share a system prompt</span></li>
+          <li><b>3.2×</b><span>the throughput of Hugging Face's generate() on a laptop GPU, with the same KV memory</span></li>
           <li><b>23%</b><span>of vLLM's throughput on an NVIDIA L4 with the same KV memory</span></li>
         </ul>
       </header>

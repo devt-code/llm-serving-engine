@@ -324,6 +324,10 @@ cd dashboard && npm install && npx vite   # terminal 2`}</pre>
         {load.sent} sent{load.errors ? ` · ${load.errors} errors` : ""}{stopped && rate === 0 ? ` · load ${stopped}` : ""}
       </span>
     </div>
+    <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
+      <b>Send 50 requests</b> is a one-time burst. The <b>arrival rate</b> adds new requests every second until you set
+      it back to 0. Both run on the server, so a burst keeps going if you reload the page.
+    </p>
     {SAME_ORIGIN && live.status === "closed" && live.closeReason === "idle" && (
       <p className="hint" style={{ marginTop: -6, marginBottom: 12, color: "var(--text-secondary)" }}>
         Disconnected after a couple of quiet minutes, so the server can shut down while nobody is using it. Reload the

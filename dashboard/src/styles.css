@@ -125,6 +125,17 @@ button, input, select { font: inherit; color: inherit; }
 }
 .tile .unit { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text-muted); font-size: 13px; font-weight: 500; margin-left: 4px; letter-spacing: 0; }
 .tile .note { color: var(--text-muted); font-size: 11.5px; }
+/* The step in progress (StatTiles.tsx): one line that always keeps its height, so nothing below jumps. */
+.engine-now {
+  display: flex; align-items: center; gap: 7px; min-height: 22px; margin: 0 2px 4px; color: var(--text-secondary);
+  font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.engine-now .text { overflow: hidden; text-overflow: ellipsis; }
+.engine-now .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--axis); }
+.engine-now.busy .dot { background: var(--series-1); animation: pulse 0.9s ease-in-out infinite alternate; }
+.engine-now.busy .text { color: var(--text-primary); }
+@keyframes pulse { to { transform: scale(0.55); } }
+@media (prefers-reduced-motion: reduce) { .engine-now.busy .dot { animation: none; } }
 .minor-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; color: var(--text-secondary); font-size: 12.5px; margin: 0 2px 14px; }
 .minor-stats span { display: inline-flex; align-items: center; gap: 6px; }
 .minor-stats b { font-family: var(--font-mono); color: var(--text-primary); font-weight: 600; }

@@ -70,6 +70,8 @@ export class EngineModel {
   cached: Uint8Array = new Uint8Array(0);
   owners: Map<number, Set<string>> = new Map();
   steps: StepPoint[] = [];
+  /** The step the engine is running right now (from step_started), or null between steps. */
+  stepNow: { step: number; kind: string; numSeqs: number; numTokens: number; since: number } | null = null;
   preemptions = 0;
   promptTokens = 0;
   cachedPromptTokens = 0;
@@ -194,6 +196,9 @@ export class EngineModel {
         this.evictedSinceStep++;
         break;
       }
+      case "step_started":
+        this.stepNow = { step: e.step ?? 0, kind: e.kind ?? "", numSeqs: e.num_seqs ?? 0, numTokens: e.num_tokens ?? 0, since: e.t };
+        break;
       case "step": {
         if (this.numBlocks === 0 && e.kv_total) this.resizeBlocks(e.kv_total);
         const running = (e.running as string[] | undefined)?.length ?? 0;
@@ -203,6 +208,7 @@ export class EngineModel {
           running, waiting,
           kvUsed: e.kv_used ?? 0, kvCached: e.kv_cached ?? 0, durationMs: e.duration_ms ?? 0,
         });
+        this.stepNow = null;
         this.summarize(e.t, running, waiting);
         break;
       }
@@ -288,6 +294,13 @@ export class EngineModel {
       peak = Math.max(peak, s.running);
     }
     return peak;
+  }
+
+  /** The window the throughput tile averages over: 3 s, or 4 steps when steps are slower than that
+   *  (on a CPU one step can take 2 s, and a 3 s window would swing with every step). */
+  rateWindow(): number {
+    const recent = this.steps.slice(-5).map((s) => s.durationMs / 1000).sort((a, b) => a - b);
+    return Math.max(3, 4 * (recent[Math.floor(recent.length / 2)] ?? 0));
   }
 
   /** Output tokens per second over the last `window` seconds. */

@@ -144,6 +144,11 @@ class LLMEngine:
         reqs = scheduled.requests
         if not reqs:  # everyone got preempted this step; the next step re-admits
             return []
+        # Announce the step before running it, so a viewer can show what the engine is busy with
+        # during a long step (on a 2-core CPU, one step for 50 requests takes about 2 s).
+        to_compute = sum(len(r.all_token_ids) - r.num_computed for r in reqs) if scheduled.kind == "prefill" else len(reqs)
+        self.events.emit("step_started", step=self.step_count, kind=scheduled.kind, num_seqs=len(reqs),
+                         num_tokens=int(to_compute))
 
         if scheduled.kind == "prefill":
             computed_before = sum(r.num_computed for r in reqs)
